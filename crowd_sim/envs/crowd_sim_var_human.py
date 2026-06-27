@@ -40,7 +40,7 @@ class CrowdSimVarNum(CrowdSim):
         else:
             d["robot_node"] = gym.spaces.Box(low=-np.inf, high=np.inf, shape=(1, 3,), dtype=np.float32)
         d["temporal_edges"] = gym.spaces.Box(low=-np.inf, high=np.inf, shape=(1, 2,), dtype=np.float32)
-        max_human_num = self.config.sim.human_num + self.config.sim.human_num_range
+        max_human_num = max(1, self.max_human_num)
         if self.config.ob_space.add_human_vel:
             d["spatial_edges"] = gym.spaces.Box(low=-np.inf, high=np.inf, shape=(max_human_num, 4), dtype=np.float32)
         else:
@@ -508,7 +508,7 @@ class CrowdSimVarNum(CrowdSim):
 
         ob["temporal_edges"] = np.array([self.robot.vx, self.robot.vy])
 
-        max_human_num = self.config.sim.human_num + self.config.sim.human_num_range
+        max_human_num = max(1, self.max_human_num)
         edge_size = 4 if self.config.ob_space.add_human_vel else 2
         all_spatial_edges = np.ones((max_human_num, edge_size)) * np.inf
 
