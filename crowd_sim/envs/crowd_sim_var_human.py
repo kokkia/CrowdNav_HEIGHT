@@ -35,20 +35,32 @@ class CrowdSimVarNum(CrowdSim):
 
     def set_observation_space(self):
         d = {}
-        # robot node: px, py, r, gx, gy, v_pref, theta
-        d['robot_node'] = gym.spaces.Box(low=-np.inf, high=np.inf, shape=(1, 7,), dtype=np.float32)
-        # only consider all temporal edges (human_num+1) and spatial edges pointing to robot (human_num)
-        d['temporal_edges'] = gym.spaces.Box(low=-np.inf, high=np.inf, shape=(1, 2,), dtype=np.float32)
-        d['spatial_edges'] = gym.spaces.Box(low=-np.inf, high=np.inf,
-                                            shape=(self.config.sim.human_num + self.config.sim.human_num_range, 2),
-                                            dtype=np.float32)
-        # number of humans detected at each timestep
-        d['detected_human_num'] = gym.spaces.Box(low=-np.inf, high=np.inf, shape=(1,), dtype=np.float32)
+        if self.config.ob_space.robot_state == "absolute":
+            d["robot_node"] = gym.spaces.Box(low=-np.inf, high=np.inf, shape=(1, 5,), dtype=np.float32)
+        else:
+            d["robot_node"] = gym.spaces.Box(low=-np.inf, high=np.inf, shape=(1, 3,), dtype=np.float32)
+        d["temporal_edges"] = gym.spaces.Box(low=-np.inf, high=np.inf, shape=(1, 2,), dtype=np.float32)
+        max_human_num = self.config.sim.human_num + self.config.sim.human_num_range
+        if self.config.ob_space.add_human_vel:
+            d["spatial_edges"] = gym.spaces.Box(low=-np.inf, high=np.inf, shape=(max_human_num, 4), dtype=np.float32)
+        else:
+            d["spatial_edges"] = gym.spaces.Box(low=-np.inf, high=np.inf, shape=(max_human_num, 2), dtype=np.float32)
+        d["detected_human_num"] = gym.spaces.Box(low=-np.inf, high=np.inf, shape=(1,), dtype=np.float32)
+        self.ray_num = int(360. / self.config.lidar.angular_res)
+        d["point_clouds"] = gym.spaces.Box(low=-np.inf, high=np.inf, shape=(1, self.ray_num,), dtype=np.float32)
         self.observation_space = gym.spaces.Dict(d)
 
     def set_action_space(self):
-        high = np.inf * np.ones([2, ])
-        self.action_space = gym.spaces.Box(-high, high, dtype=np.float32)
+        if self.config.env.action_space == "continuous":
+            high = np.inf * np.ones([2, ])
+            self.action_space = gym.spaces.Box(-high, high, dtype=np.float32)
+        elif self.config.env.action_space == "discrete":
+            self.action_convert = {0: [0.05, 0.1], 1: [0.05, 0], 2: [0.05, -0.1],
+                                   3: [0, 0.1], 4: [0, 0], 5: [0, -0.1],
+                                   6: [-0.05, 0.1], 7: [-0.05, 0], 8: [-0.05, -0.1]}
+            self.action_space = gym.spaces.Discrete(len(self.action_convert))
+        else:
+            raise NotImplementedError
 
     def set_robot(self, robot):
         self.robot = robot
@@ -485,36 +497,39 @@ class CrowdSimVarNum(CrowdSim):
     def generate_ob(self, reset):
         ob = {}
 
-        # nodes
         visible_humans, num_visibles, self.human_visibility = self.get_num_human_in_fov()
 
-        ob['robot_node'] = self.robot.get_full_state_list_noV()
+        if self.config.ob_space.robot_state == "absolute":
+            ob["robot_node"] = self.robot.get_changing_state_list()
+        else:
+            ob["robot_node"] = self.robot.get_changing_state_list_goal_offset()
 
         self.update_last_human_states(self.human_visibility, reset=reset)
 
-        # edges
-        ob['temporal_edges'] = np.array([self.robot.vx, self.robot.vy])
+        ob["temporal_edges"] = np.array([self.robot.vx, self.robot.vy])
 
-        # ([relative px, relative py, disp_x, disp_y], human id)
-        all_spatial_edges = np.ones((self.config.sim.human_num + self.config.sim.human_num_range, 2)) * np.inf
+        max_human_num = self.config.sim.human_num + self.config.sim.human_num_range
+        edge_size = 4 if self.config.ob_space.add_human_vel else 2
+        all_spatial_edges = np.ones((max_human_num, edge_size)) * np.inf
 
         for i in range(self.human_num):
             if self.human_visibility[i]:
-                # vector pointing from human i to robot
-                relative_pos = np.array(
-                    [self.last_human_states[i, 0] - self.robot.px, self.last_human_states[i, 1] - self.robot.py])
+                relative_pos = np.array([
+                    self.last_human_states[i, 0] - self.robot.px,
+                    self.last_human_states[i, 1] - self.robot.py])
                 all_spatial_edges[self.humans[i].id, :2] = relative_pos
+                if self.config.ob_space.add_human_vel:
+                    all_spatial_edges[self.humans[i].id, 2:] = self.last_human_states[i, 2:4]
 
-        # sort all humans by distance (invisible humans will be in the end automatically)
-        ob['spatial_edges'] = np.array(sorted(all_spatial_edges, key=lambda x: np.linalg.norm(x)))
-        ob['spatial_edges'][np.isinf(ob['spatial_edges'])] = 15
+        ob["spatial_edges"] = np.array(sorted(all_spatial_edges, key=lambda x: np.linalg.norm(x[:2])))
+        ob["spatial_edges"][np.isinf(ob["spatial_edges"])] = 15
 
-        ob['detected_human_num'] = num_visibles
-        # if no human is detected, assume there is one dummy human at (15, 15) to make the pack_padded_sequence work
-        if ob['detected_human_num'] == 0:
-            ob['detected_human_num'] = 1
+        ob["detected_human_num"] = num_visibles
+        if ob["detected_human_num"] == 0:
+            ob["detected_human_num"] = 1
 
-        # update self.observed_human_ids
+        ob["point_clouds"] = np.ones((1, self.ray_num), dtype=np.float32) * self.config.lidar.sensor_range
+
         self.observed_human_ids = np.where(self.human_visibility)[0]
         self.ob = ob
 
@@ -564,7 +579,9 @@ class CrowdSimVarNum(CrowdSim):
         # generate static obstacles
         if self.add_static_obs:
             self.obs_num = np.random.randint(self.avg_obs_num - self.obs_range, self.avg_obs_num + self.obs_range+1)
+            self.obstacles = []
             self.generate_rectangle_obstacle(self.obs_num)
+            self.cur_obstacles = self.obstacles
 
         # generate the robot and humans
         self.generate_robot_humans(phase)
@@ -596,6 +613,17 @@ class CrowdSimVarNum(CrowdSim):
         return ob
 
 
+    def step_robot(self, action):
+        if self.robot.kinematics == "turtlebot":
+            next_px, next_py = self.robot.compute_position(action, self.time_step)
+            self.robot.px = next_px
+            self.robot.py = next_py
+            self.robot.theta = (self.robot.theta + action.r) % (2 * np.pi)
+            self.robot.vx = action.v * np.cos(self.robot.theta)
+            self.robot.vy = action.v * np.sin(self.robot.theta)
+        else:
+            self.robot.step(action)
+
     def step(self, action, update=True):
         """
         Compute actions for all agents, detect collision, update environment and return (ob, reward, done, info)
@@ -606,9 +634,19 @@ class CrowdSimVarNum(CrowdSim):
             # get orca action
             action = self.robot.act(human_states.tolist())
         else:
-            action = self.robot.policy.clip_action(action, self.robot.v_pref)
+            if self.config.env.action_space == "discrete":
+                if isinstance(action, np.ndarray):
+                    action = action.item() if action.shape == () else action[0]
+                delta_v, delta_w = self.action_convert[int(action)]
+                self.desiredVelocity[0] = np.clip(self.desiredVelocity[0] + delta_v, self.config.robot.v_min, self.config.robot.v_max)
+                self.desiredVelocity[1] = np.clip(self.desiredVelocity[1] + delta_w, self.config.robot.w_min, self.config.robot.w_max)
+                self.robot.v = self.desiredVelocity[0]
+                self.robot.w = self.desiredVelocity[1]
+                action = ActionRot(self.robot.v, self.robot.w * self.time_step)
+            else:
+                action = self.robot.policy.clip_action(action, self.robot.v_pref)
 
-        if self.robot.kinematics == 'unicycle':
+        if self.config.env.action_space != "discrete" and self.robot.kinematics == 'unicycle':
             self.desiredVelocity[0] = np.clip(self.desiredVelocity[0] + action.v, -self.robot.v_pref, self.robot.v_pref)
             action = ActionRot(self.desiredVelocity[0], action.r)
 
@@ -623,9 +661,9 @@ class CrowdSimVarNum(CrowdSim):
             # if next position is collision free with respect to obstacles, step; otherwise stay here
             next_px, next_py = self.robot.compute_position(action, delta_t=self.time_step)
             if not self.circle_in_obstacles(next_px, next_py, self.robot.radius):
-                self.robot.step(action)
+                self.step_robot(action)
         else:
-            self.robot.step(action)
+            self.step_robot(action)
 
         # apply humans' actions
         # record px, py, r of each human, used for crowd_sim_pc env

@@ -16,7 +16,7 @@ class SpatialEdgeSelfAttn(nn.Module):
         else:
             # Store required sizes
             if self.config.env.env_name in ['CrowdSimVarNum-v0']:
-                self.input_size = 2
+                self.input_size = 4 if self.config.ob_space.add_human_vel else 2
             elif self.config.env.env_name in ['CrowdSim3DTB-v0', 'CrowdSim3DTbObs-v0', 'CrowdSim3DTbObsHie-v0','rosTurtlebot2iEnv-v0']:
                 if self.config.ob_space.add_human_vel:
                     self.input_size = 4
@@ -53,14 +53,12 @@ class SpatialEdgeSelfAttn(nn.Module):
     # Given a list of sequence lengths, create a mask to indicate which indices are padded
     # e.x. Input: [3, 1, 4], max_human_num = 5
     # Output: [[1, 1, 1, 0, 0], [1, 0, 0, 0, 0], [1, 1, 1, 1, 0]]
-    def create_attn_mask(self, each_seq_len, seq_len, nenv, max_human_num):
+    def create_attn_mask(self, each_seq_len, seq_len, nenv, max_human_num, device):
         # mask with value of False means padding and should be ignored by attention
         # why +1: use a sentinel in the end to handle the case when each_seq_len = 18
-        if not self.config.training.cuda:
-            mask = torch.zeros(seq_len * nenv, max_human_num + 1).cpu()
-        else:
-            mask = torch.zeros(seq_len*nenv, max_human_num+1).cuda()
-        mask[torch.arange(seq_len*nenv), each_seq_len.long()] = 1.
+        mask = torch.zeros(seq_len * nenv, max_human_num + 1, device=device)
+        seq_idx = torch.arange(seq_len * nenv, device=device)
+        mask[seq_idx, each_seq_len.long().to(device)] = 1.
         mask = torch.logical_not(mask.cumsum(dim=1))
         # remove the sentinel
         mask = mask[:, :-1].unsqueeze(-2) # seq_len*nenv, 1, max_human_num
@@ -76,7 +74,7 @@ class SpatialEdgeSelfAttn(nn.Module):
         '''
         # inp is padded sequence [seq_len, nenv, max_human_num, 2]
         seq_len, nenv, max_human_num, _ = inp.size()
-        attn_mask = self.create_attn_mask(each_seq_len, seq_len, nenv, max_human_num)  # [seq_len*nenv, 1, max_human_num]
+        attn_mask = self.create_attn_mask(each_seq_len, seq_len, nenv, max_human_num, inp.device)  # [seq_len*nenv, 1, max_human_num]
         attn_mask=attn_mask.squeeze(1) # if we use pytorch builtin function
         input_emb=self.embedding_layer(inp).view(seq_len*nenv, max_human_num, -1) # [seq_len*nenv, max_human_num, self.attn_size]
         input_emb=torch.transpose(input_emb, dim0=0, dim1=1) # [max_human_num, seq_len*nenv, self.attn_size]
@@ -157,14 +155,12 @@ class EdgeAttention_M(nn.Module):
         if self.num_attention_head > 1:
             self.final_attn_linear = nn.Linear(self.human_embedding_size * self.num_attention_head, self.human_embedding_size)
 
-    def create_attn_mask(self, each_seq_len, seq_len, nenv, max_human_num):
+    def create_attn_mask(self, each_seq_len, seq_len, nenv, max_human_num, device):
         # mask with value of False means padding and should be ignored by attention
         # why +1: use a sentinel in the end to handle the case when each_seq_len = 18
-        if not self.config.training.cuda:
-            mask = torch.zeros(seq_len * nenv, max_human_num + 1).cpu()
-        else:
-            mask = torch.zeros(seq_len * nenv, max_human_num + 1).cuda()
-        mask[torch.arange(seq_len * nenv), each_seq_len.long()] = 1.
+        mask = torch.zeros(seq_len * nenv, max_human_num + 1, device=device)
+        seq_idx = torch.arange(seq_len * nenv, device=device)
+        mask[seq_idx, each_seq_len.long().to(device)] = 1.
         mask = torch.logical_not(mask.cumsum(dim=1))
         # remove the sentinel
         mask = mask[:, :-1].unsqueeze(-2)  # seq_len*nenv, 1, max_human_num
@@ -227,7 +223,7 @@ class EdgeAttention_M(nn.Module):
             # Dot based attention
             temporal_embed = temporal_embed.repeat_interleave(self.human_num, dim=2)
 
-            attn_mask = self.create_attn_mask(each_seq_len, seq_len, nenv, max_human_num)  # [seq_len*nenv, 1, max_human_num]
+            attn_mask = self.create_attn_mask(each_seq_len, seq_len, nenv, max_human_num, h_spatials.device)  # [seq_len*nenv, 1, max_human_num]
             attn_mask = attn_mask.squeeze(-2).view(seq_len, nenv, max_human_num)
             weighted_value,attn=self.att_func(temporal_embed, spatial_embed, h_spatials, attn_mask=attn_mask)
             weighted_value_list.append(weighted_value)

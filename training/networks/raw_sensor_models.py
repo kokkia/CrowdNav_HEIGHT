@@ -1,4 +1,3 @@
-import torchvision.models as models
 from training.networks.network_utils import Flatten, RNNBase
 from .selfAttn_srnn_merge import *
 
