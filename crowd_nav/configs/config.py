@@ -22,7 +22,8 @@ class Config(object):
     env = BaseConfig()
     # all other policies: 'CrowdSim3DTbObs-v0'
     # A*+CNN: 'CrowdSim3DTbObsHieTrain-v0'
-    env.env_name = 'CrowdSim3DTbObs-v0'  # name of the gym environment
+    # env.env_name = 'CrowdSim3DTbObs-v0'  # name of the gym environment
+    env.env_name = 'CrowdSimVarNum-v0'  # name of the gym environment
     env.action_space = 'discrete'  # discrete or continuous action space
     # recommended value: if goal dist in [7, 9]: 30, if goal dist < 5: 20
     env.time_limit = 50  # time limit of each episode (second)
