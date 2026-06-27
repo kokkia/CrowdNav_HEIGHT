@@ -9,6 +9,7 @@ from collections import deque
 import numpy as np
 import torch
 import torch.nn as nn
+from torch.utils.tensorboard import SummaryWriter
 import pandas as pd
 import matplotlib.pyplot as plt
 
@@ -36,6 +37,7 @@ def main():
         os.makedirs(save_config_dir)
     shutil.copy('crowd_nav/configs/config.py', save_config_dir)
     shutil.copy('crowd_nav/configs/__init__.py', save_config_dir)
+    writer = SummaryWriter(os.path.join(config.training.output_dir, 'tb'))
 
     # Set random seeds for reproducibility and configure device
     torch.manual_seed(config.env.seed)
@@ -216,6 +218,18 @@ def main():
                 'loss/value_loss': value_loss
             })
 
+            writer.add_scalar('misc/nupdates', j, total_num_steps)
+            writer.add_scalar('misc/fps', int(total_num_steps / (end - start + time_diff)), total_num_steps)
+            writer.add_scalar('misc/lr', agent.optimizer.param_groups[0]['lr'], total_num_steps)
+            writer.add_scalar('reward/eprewmean', np.mean(episode_rewards), total_num_steps)
+            writer.add_scalar('reward/eprewmedian', np.median(episode_rewards), total_num_steps)
+            writer.add_scalar('reward/eprewmin', np.min(episode_rewards), total_num_steps)
+            writer.add_scalar('reward/eprewmax', np.max(episode_rewards), total_num_steps)
+            writer.add_scalar('loss/policy_entropy', dist_entropy, total_num_steps)
+            writer.add_scalar('loss/policy_loss', action_loss, total_num_steps)
+            writer.add_scalar('loss/value_loss', value_loss, total_num_steps)
+            writer.flush()
+
             # Append or create new CSV based on file existence
             csv_path = os.path.join(config.training.output_dir, 'progress.csv')
             if os.path.exists(csv_path) and j > 20:
@@ -223,6 +237,7 @@ def main():
             else:
                 df.to_csv(csv_path, mode='w', header=True, index=False)
 
+    writer.close()
     envs.close()
 
 
