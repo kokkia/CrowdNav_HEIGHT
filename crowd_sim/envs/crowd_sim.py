@@ -946,6 +946,7 @@ class CrowdSim(gym.Env):
 
         danger_dists = []
         collision = False
+        collision_with = None
         # check collision with humans
         for i, human in enumerate(self.humans):
             dx = human.px - self.robot.px
@@ -956,6 +957,7 @@ class CrowdSim(gym.Env):
                 danger_dists.append(closest_dist)
             if closest_dist < 0:
                 collision = True
+                collision_with = 'human'
                 # logging.debug("Collision: distance between robot and p{} is {:.2E}".format(i, closest_dist))
                 break
             elif closest_dist < dmin:
@@ -964,7 +966,9 @@ class CrowdSim(gym.Env):
         # check collision with obstacles
         # if collision is already True, we don't overwrite or double count the collision with obstacles
         if not collision and self.add_static_obs:
-            collision = self.circle_in_obstacles(self.robot.px, self.robot.py, self.robot.radius)
+            if self.circle_in_obstacles(self.robot.px, self.robot.py, self.robot.radius):
+                collision = True
+                collision_with = 'obstacle'
 
         # check collision with walls
         if not collision and self.config.sim.borders:
@@ -973,7 +977,8 @@ class CrowdSim(gym.Env):
             if self.robot.px + self.robot.radius > arena_size or self.robot.px - self.robot.radius < -arena_size or \
                self.robot.py + self.robot.radius > arena_size or self.robot.py - self.robot.radius < -arena_size:
                 collision = True
-        return collision, dmin, 'human'
+                collision_with = 'wall'
+        return collision, dmin, collision_with
 
 
     # find R(s, a), done or not, and episode information

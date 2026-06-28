@@ -2,6 +2,7 @@ import gym
 import numpy as np
 from numpy.linalg import norm
 import copy
+from collections import deque
 
 from crowd_sim.envs.utils.action import ActionRot, ActionXY
 from crowd_sim.envs import *
@@ -31,6 +32,15 @@ class CrowdSimVarNum(CrowdSim):
 
         self.static_human_in_hallway = False
         self.human_facing_robot = False
+        self.human_timeout_len = 10
+
+    def configure(self, config):
+        super().configure(config)
+        self.max_abs_pot_reward = self.time_step * self.config.robot.v_max * self.pot_factor
+        self.max_abs_rot_penalty = self.config.reward.spin_factor * max(
+            abs(self.config.robot.w_min), self.config.robot.w_max) ** 2
+        self.max_abs_back_penalty = self.config.reward.back_factor * max(
+            abs(self.config.robot.v_min), self.config.robot.v_max)
 
 
     def set_observation_space(self):
@@ -47,6 +57,7 @@ class CrowdSimVarNum(CrowdSim):
             d["spatial_edges"] = gym.spaces.Box(low=-np.inf, high=np.inf, shape=(max_human_num, 2), dtype=np.float32)
         d["detected_human_num"] = gym.spaces.Box(low=-np.inf, high=np.inf, shape=(1,), dtype=np.float32)
         self.ray_num = int(360. / self.config.lidar.angular_res)
+        self.ray_angles = np.linspace(0, 2 * np.pi, self.ray_num, endpoint=False)
         d["point_clouds"] = gym.spaces.Box(low=-np.inf, high=np.inf, shape=(1, self.ray_num,), dtype=np.float32)
         self.observation_space = gym.spaces.Dict(d)
 
@@ -97,6 +108,101 @@ class CrowdSimVarNum(CrowdSim):
 
         # Count the number of intersecting rectangles
         return np.sum(valid_intersections)
+
+    def ray_test(self):
+        self.closest_hit_dist = np.ones(self.ray_num, dtype=np.float32) * self.config.lidar.sensor_range
+        if self.add_static_obs and len(self.cur_obstacles) > 0:
+            ray_dirs = np.stack((
+                np.cos(self.robot.theta + self.ray_angles),
+                np.sin(self.robot.theta + self.ray_angles)
+            ), axis=1)
+            ray_origin = np.array([self.robot.px, self.robot.py])
+
+            for x, y, width, height in self.cur_obstacles[:, :4]:
+                rect_min = np.array([x, y])
+                rect_max = np.array([x + width, y + height])
+
+                parallel = np.isclose(ray_dirs, 0.0)
+                t1 = np.empty_like(ray_dirs)
+                t2 = np.empty_like(ray_dirs)
+                t1[~parallel] = (rect_min - ray_origin)[np.newaxis, :].repeat(self.ray_num, axis=0)[~parallel] / ray_dirs[~parallel]
+                t2[~parallel] = (rect_max - ray_origin)[np.newaxis, :].repeat(self.ray_num, axis=0)[~parallel] / ray_dirs[~parallel]
+                t1[parallel] = -np.inf
+                t2[parallel] = np.inf
+
+                outside_parallel = np.logical_and(
+                    parallel,
+                    np.logical_or(ray_origin < rect_min, ray_origin > rect_max)
+                )
+                invalid_parallel = np.any(outside_parallel, axis=1)
+
+                t_near = np.maximum.reduce(np.minimum(t1, t2), axis=1)
+                t_far = np.minimum.reduce(np.maximum(t1, t2), axis=1)
+                hit = np.logical_and.reduce((
+                    ~invalid_parallel,
+                    t_far >= np.maximum(t_near, 0.0),
+                    t_near <= self.config.lidar.sensor_range,
+                    t_far >= 0.0
+                ))
+                hit_dist = np.where(t_near >= 0.0, t_near, t_far)
+                self.closest_hit_dist[hit] = np.minimum(self.closest_hit_dist[hit], hit_dist[hit])
+
+        if self.config.sim.borders:
+            self._ray_test_borders()
+
+        if self.config.ob_space.lidar_pc_include_humans:
+            self._ray_test_humans()
+
+    def _ray_test_borders(self):
+        ray_dirs = np.stack((
+            np.cos(self.robot.theta + self.ray_angles),
+            np.sin(self.robot.theta + self.ray_angles)
+        ), axis=1)
+        ray_origin = np.array([self.robot.px, self.robot.py])
+        arena_size = self.arena_size + self.config.sim.human_pos_noise_range
+        candidates = np.ones((self.ray_num, 4), dtype=np.float32) * np.inf
+
+        with np.errstate(divide='ignore', invalid='ignore'):
+            candidates[:, 0] = (arena_size - ray_origin[0]) / ray_dirs[:, 0]
+            candidates[:, 1] = (-arena_size - ray_origin[0]) / ray_dirs[:, 0]
+            candidates[:, 2] = (arena_size - ray_origin[1]) / ray_dirs[:, 1]
+            candidates[:, 3] = (-arena_size - ray_origin[1]) / ray_dirs[:, 1]
+
+        candidates[candidates < 0.0] = np.inf
+        hit_points = ray_origin + candidates[:, :, np.newaxis] * ray_dirs[:, np.newaxis, :]
+        valid_x_wall = np.abs(hit_points[:, :2, 1]) <= arena_size
+        valid_y_wall = np.abs(hit_points[:, 2:, 0]) <= arena_size
+        valid = np.concatenate((valid_x_wall, valid_y_wall), axis=1)
+        candidates[~valid] = np.inf
+        border_hit_dist = np.min(candidates, axis=1)
+        self.closest_hit_dist = np.minimum(self.closest_hit_dist, border_hit_dist)
+
+    def _ray_test_humans(self):
+        ray_dirs = np.stack((
+            np.cos(self.robot.theta + self.ray_angles),
+            np.sin(self.robot.theta + self.ray_angles)
+        ), axis=1)
+        ray_origin = np.array([self.robot.px, self.robot.py])
+
+        for human in self.humans:
+            center = np.array([human.px, human.py])
+            rel = center - ray_origin
+            projection = ray_dirs @ rel
+            closest_sq = np.sum(rel ** 2) - projection ** 2
+            radius_sq = human.radius ** 2
+            hit = np.logical_and(projection >= 0.0, closest_sq <= radius_sq)
+            offset = np.sqrt(np.maximum(radius_sq - closest_sq, 0.0))
+            hit_dist = projection - offset
+            hit = np.logical_and(hit, hit_dist <= self.config.lidar.sensor_range)
+            self.closest_hit_dist[hit] = np.minimum(self.closest_hit_dist[hit], hit_dist[hit])
+
+    def world_to_robot(self, vec):
+        x, y = vec
+        rot_angle = -(self.robot.theta - np.pi / 2)
+        rotation = np.array([[np.cos(rot_angle), -np.sin(rot_angle)],
+                             [np.sin(rot_angle), np.cos(rot_angle)]])
+        vec_trans = np.matmul(rotation, np.array([[x], [y]]))
+        return np.array([vec_trans[0, 0], vec_trans[1, 0]])
 
     def generate_robot(self):
         theta = np.random.uniform(self.config.robot.initTheta_range[0], self.config.robot.initTheta_range[1])
@@ -304,8 +410,55 @@ class CrowdSimVarNum(CrowdSim):
                 assert isinstance(human.policy, ORCA)
                 human.policy.static_obs = self.obstacle_coord
 
+        human.recent_speeds = deque(maxlen=self.human_timeout_len * 2)
+        human.recent_speeds.append(norm([human.vx, human.vy]))
+
         # print('Done with this human')
         return human
+
+    def update_human_goal(self, human):
+        if human.isObstacle or human.v_pref == 0:
+            return False
+        if self.config.env.scenario == 'csl_workspace':
+            if human.route and len(human.route) > 0:
+                goal_region = human.route.pop(0)
+                human.gx = np.random.uniform(self.config.human_flow.regions[goal_region][0],
+                                             self.config.human_flow.regions[goal_region][1])
+                human.gy = np.random.uniform(self.config.human_flow.regions[goal_region][2],
+                                             self.config.human_flow.regions[goal_region][3])
+                return False
+            return True
+        elif self.config.env.scenario == 'circle_crossing':
+            while True:
+                angle = np.random.random() * np.pi * 2
+                noise_range = self.config.sim.human_pos_noise_range
+                gx_noise = np.random.uniform(0, 1) * noise_range
+                gy_noise = np.random.uniform(0, 1) * noise_range
+                gx = self.circle_radius * np.cos(angle) + gx_noise
+                gy = self.circle_radius * np.sin(angle) + gy_noise
+                collide = self.add_static_obs and self.circle_in_obstacles(
+                    gx, gy, human.radius + self.discomfort_dist)
+                if not collide:
+                    break
+
+            human.gx = gx
+            human.gy = gy
+            return False
+        return False
+
+    def remove_human(self, idx):
+        self.humans.pop(idx)
+        self.human_num = self.human_num - 1
+        self.last_human_states = np.delete(self.last_human_states, idx, axis=0)
+
+    def add_human(self):
+        if self.human_num >= self.max_human_num:
+            return
+        self.generate_random_human_position(human_num=1)
+        self.humans[-1].id = self.human_num
+        self.human_num = self.human_num + 1
+        self.last_human_states = np.concatenate(
+            (self.last_human_states, np.array([[15, 15, 0, 0, 0.3]])), axis=0)
 
     # calculate the ground truth future trajectory of humans
     # if robot is visible: assume linear motion for robot
@@ -511,15 +664,24 @@ class CrowdSimVarNum(CrowdSim):
         max_human_num = max(1, self.max_human_num)
         edge_size = 4 if self.config.ob_space.add_human_vel else 2
         all_spatial_edges = np.ones((max_human_num, edge_size)) * np.inf
+        v_robot_robFrame = self.world_to_robot([self.robot.vx, self.robot.vy])
 
         for i in range(self.human_num):
             if self.human_visibility[i]:
                 relative_pos = np.array([
                     self.last_human_states[i, 0] - self.robot.px,
                     self.last_human_states[i, 1] - self.robot.py])
-                all_spatial_edges[self.humans[i].id, :2] = relative_pos
+                if self.config.ob_space.human_state_frame == 'robot':
+                    all_spatial_edges[self.humans[i].id, :2] = self.world_to_robot(relative_pos)
+                else:
+                    all_spatial_edges[self.humans[i].id, :2] = relative_pos
                 if self.config.ob_space.add_human_vel:
-                    all_spatial_edges[self.humans[i].id, 2:] = self.last_human_states[i, 2:4]
+                    human_vel = self.last_human_states[i, 2:4]
+                    if self.config.ob_space.human_state_frame == 'robot':
+                        human_vel = self.world_to_robot(human_vel)
+                        if self.config.ob_space.human_vel == 'relative':
+                            human_vel = human_vel - v_robot_robFrame
+                    all_spatial_edges[self.humans[i].id, 2:] = human_vel
 
         ob["spatial_edges"] = np.array(sorted(all_spatial_edges, key=lambda x: np.linalg.norm(x[:2])))
         ob["spatial_edges"][np.isinf(ob["spatial_edges"])] = 15
@@ -528,7 +690,8 @@ class CrowdSimVarNum(CrowdSim):
         if ob["detected_human_num"] == 0:
             ob["detected_human_num"] = 1
 
-        ob["point_clouds"] = np.ones((1, self.ray_num), dtype=np.float32) * self.config.lidar.sensor_range
+        self.ray_test()
+        ob["point_clouds"] = np.expand_dims(self.closest_hit_dist, axis=0)
 
         self.observed_human_ids = np.where(self.human_visibility)[0]
         self.ob = ob
@@ -556,6 +719,8 @@ class CrowdSimVarNum(CrowdSim):
         self.global_time = 0
         self.step_counter = 0
         self.id_counter = 0
+        self.static_human_in_hallway = False
+        self.human_facing_robot = False
 
 
         self.humans = []
@@ -585,6 +750,10 @@ class CrowdSimVarNum(CrowdSim):
 
         # generate the robot and humans
         self.generate_robot_humans(phase)
+
+        self.desiredVelocity = [0.0, 0.0]
+        self.robot.v = 0.0
+        self.robot.w = 0.0
         
         # initialize self.human_visibility
         _, _, self.human_visibility = self.get_num_human_in_fov()
@@ -652,27 +821,28 @@ class CrowdSimVarNum(CrowdSim):
 
         human_actions = self.get_human_actions()
 
-        # compute reward and episode info
-        reward, done, episode_info = self.calc_reward(action)
-
         # apply action and update all agents
         # apply robot action
-        if self.add_static_obs:
-            # if next position is collision free with respect to obstacles, step; otherwise stay here
-            next_px, next_py = self.robot.compute_position(action, delta_t=self.time_step)
-            if not self.circle_in_obstacles(next_px, next_py, self.robot.radius):
-                self.step_robot(action)
-        else:
-            self.step_robot(action)
+        self.step_robot(action)
 
         # apply humans' actions
         # record px, py, r of each human, used for crowd_sim_pc env
         for i, human_action in enumerate(human_actions):
+            if self.humans[i].isObstacle:
+                if self.humans[i].isObstacle_period == np.inf:
+                    continue
+                elif self.step_counter >= self.humans[i].isObstacle_period:
+                    self.humans[i].isObstacle = False
+                    self.humans[i].isObstacle_period = np.inf
             self.humans[i].step(human_action)
+            self.humans[i].recent_speeds.append(norm([self.humans[i].vx, self.humans[i].vy]))
             self.cur_human_states[i] = np.array([self.humans[i].px, self.humans[i].py, self.humans[i].radius])
 
         self.global_time += self.time_step # max episode length=time_limit/time_step
         self.step_counter = self.step_counter + 1
+
+        # compute reward and episode info after applying the selected action
+        reward, done, episode_info = self.calc_reward(action)
 
         info={'info':episode_info}
 
@@ -692,10 +862,27 @@ class CrowdSimVarNum(CrowdSim):
 
         # Update a specific human's goal once its reached its original goal
         if self.end_goal_changing:
-            for i, human in enumerate(self.humans):
-                if norm((human.gx - human.px, human.gy - human.py)) < human.radius:
-                    self.humans[i] = self.generate_circle_crossing_human()
-                    self.humans[i].id = i
+            for i, human in enumerate(list(self.humans)):
+                if human.isObstacle:
+                    continue
+                if self.config.env.scenario == 'circle_crossing':
+                    cond = norm((human.gx - human.px, human.gy - human.py)) < human.radius
+                else:
+                    cond = norm((human.gx - human.px, human.gy - human.py)) < human.radius * 2
+                if cond:
+                    need_to_remove = self.update_human_goal(human)
+                    if need_to_remove:
+                        if self.config.env.scenario == 'csl_workspace' and self.config.env.mode == 'sim2real':
+                            human.isObstacle = True
+                        else:
+                            self.remove_human(i)
+                            self.add_human()
+
+        if self.config.env.scenario == 'circle_crossing':
+            if self.step_counter % self.human_timeout_len == 0:
+                for human in self.humans:
+                    if human.recent_speeds and sum(human.recent_speeds) / len(human.recent_speeds) < 0.1:
+                        self.update_human_goal(human)
 
         return ob, reward, done, info
 
