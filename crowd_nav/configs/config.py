@@ -123,7 +123,7 @@ class Config(object):
     sim.group_human = False
     sim.human_pos_noise_range = 2
     # add static obstacles or not
-    sim.static_obs = True
+    sim.static_obs = False
     # the position and size of obstacles are random or fixed
     if env.scenario == 'circle_crossing':
         sim.random_obs = True
@@ -142,7 +142,7 @@ class Config(object):
     # randomize the height of obstacles or not (if True, some obs will be too short and not detectable by lidar)
     sim.random_static_obs_height = False
     # add borders or not, the border will be a square centered at (0, 0) with width = 2*sim.arena_size
-    sim.borders = True
+    sim.borders = False
     if env.scenario == 'csl_workspace':
         sim.borders = False # to get figures in the paper (without checkerboard floor), set to True during testing
 
