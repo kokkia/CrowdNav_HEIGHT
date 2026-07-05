@@ -927,6 +927,7 @@ class CrowdSimVarNum(CrowdSim):
         import matplotlib.pyplot as plt
         import matplotlib.lines as mlines
         from matplotlib import patches
+        from matplotlib.collections import LineCollection
 
         plt.rcParams['animation.ffmpeg_path'] = '/usr/bin/ffmpeg'
 
@@ -952,6 +953,40 @@ class CrowdSimVarNum(CrowdSim):
 
         ax=self.render_axis
         artists=[]
+
+        if self.config.sim.borders:
+            arena_size = self.arena_size + self.config.sim.human_pos_noise_range
+            border_margin = max(0.1, 0.05 * arena_size)
+            xlim = ax.get_xlim()
+            ylim = ax.get_ylim()
+            ax.set_xlim(min(xlim[0], -arena_size - border_margin), max(xlim[1], arena_size + border_margin))
+            ax.set_ylim(min(ylim[0], -arena_size - border_margin), max(ylim[1], arena_size + border_margin))
+            boundary = patches.Rectangle(
+                (-arena_size, -arena_size),
+                2 * arena_size,
+                2 * arena_size,
+                fill=False,
+                linestyle='--',
+                linewidth=1.5,
+                edgecolor='black'
+            )
+            ax.add_artist(boundary)
+            artists.append(boundary)
+
+        if self.add_static_obs and hasattr(self, 'cur_obstacles') and len(self.cur_obstacles) > 0:
+            for x, y, width, height in self.cur_obstacles[:, :4]:
+                obstacle = patches.Rectangle(
+                    (x, y),
+                    width,
+                    height,
+                    fill=True,
+                    facecolor='0.35',
+                    edgecolor='black',
+                    linewidth=1.0,
+                    alpha=0.45
+                )
+                ax.add_artist(obstacle)
+                artists.append(obstacle)
 
         # add goal
         goal=mlines.Line2D([self.robot.gx], [self.robot.gy], color=goal_color, marker='*', linestyle='None', markersize=15, label='Goal')
@@ -1018,6 +1053,23 @@ class CrowdSimVarNum(CrowdSim):
         sensor_range = plt.Circle(self.robot.get_position(), self.robot.sensor_range, fill=False, linestyle='--')
         ax.add_artist(sensor_range)
         artists.append(sensor_range)
+
+        if self.config.lidar.visualize_rays:
+            if not hasattr(self, 'closest_hit_dist'):
+                self.ray_test()
+            ray_dirs = np.stack((
+                np.cos(self.robot.theta + self.ray_angles),
+                np.sin(self.robot.theta + self.ray_angles)
+            ), axis=1)
+            ray_origin = np.array([robotX, robotY])
+            ray_ends = ray_origin + self.closest_hit_dist[:, np.newaxis] * ray_dirs
+            ray_segments = np.stack((
+                np.repeat(ray_origin[np.newaxis, :], self.ray_num, axis=0),
+                ray_ends
+            ), axis=1)
+            ray_collection = LineCollection(ray_segments, colors='cyan', linewidths=0.4, alpha=0.35)
+            ax.add_collection(ray_collection)
+            artists.append(ray_collection)
 
         # add humans and change the color of them based on visibility
         human_circles = [plt.Circle(human.get_position(), human.radius, fill=False) for human in self.humans]
