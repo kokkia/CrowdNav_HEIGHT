@@ -38,6 +38,9 @@ def main():
 
 	# display lidar rays or not
 	parser.add_argument('--visualize_lidar_rays', default=False, action='store_true')
+	parser.add_argument('--visualize_attention', default=False, action='store_true')
+	parser.add_argument('--attention_threshold', type=float, default=0.15)
+	parser.add_argument('--attention_top_k', type=int, default=1)
 	# save slideshow
 	parser.add_argument('--save_slides', default=False, action='store_true')
 

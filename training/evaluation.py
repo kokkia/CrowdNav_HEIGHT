@@ -102,6 +102,16 @@ def evaluate(actor_critic, eval_envs, num_processes, device, config, logging, te
                         eval_recurrent_hidden_states,
                         eval_masks,
                         deterministic=True)
+                if test_args.visualize and getattr(test_args, 'visualize_attention', False):
+                    hh_attn = getattr(actor_critic.base, 'last_hh_attn', None)
+                    hr_attn = getattr(actor_critic.base, 'last_hr_attn', None)
+                    hh_attn = hh_attn[0].cpu().numpy() if hh_attn is not None else None
+                    hr_attn = hr_attn[0].squeeze(-1).cpu().numpy() if hr_attn is not None else None
+                    baseEnv.set_attention_weights(
+                        hh_attn=hh_attn,
+                        hr_attn=hr_attn,
+                        threshold=getattr(test_args, 'attention_threshold', 0.15),
+                        top_k=getattr(test_args, 'attention_top_k', 1))
             else: # for DWA
                 u, predicted_trajectory, curr_state, action = actor_critic.predict(eval_envs.venv.envs[0].env)
 

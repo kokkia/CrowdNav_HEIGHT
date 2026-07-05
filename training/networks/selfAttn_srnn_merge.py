@@ -83,7 +83,8 @@ class SpatialEdgeSelfAttn(nn.Module):
         v=self.v_linear(input_emb)
 
         # [max_human_num, seq_len*nenv, self.attn_size]
-        z,_=self.multihead_attn(q, k, v, key_padding_mask=torch.logical_not(attn_mask)) # if we use pytorch builtin function
+        z, attn_weights = self.multihead_attn(q, k, v, key_padding_mask=torch.logical_not(attn_mask)) # if we use pytorch builtin function
+        self.last_attn_weights = attn_weights.detach()
         z=torch.transpose(z, dim0=0, dim1=1) # [seq_len*nenv, max_human_num, self.attn_size]
         return z
 
@@ -230,8 +231,10 @@ class EdgeAttention_M(nn.Module):
             attn_list.append(attn)
 
         if self.num_attention_head > 1:
+            self.last_attn_weights = torch.stack([attn.detach() for attn in attn_list], dim=0).mean(dim=0)
             return self.final_attn_linear(torch.cat(weighted_value_list, dim=-1)), attn_list
         else:
+            self.last_attn_weights = attn_list[0].detach()
             return weighted_value_list[0], attn_list[0]
 
 class EndRNN(RNNBase):
@@ -283,6 +286,8 @@ class selfAttn_merge_SRNN(nn.Module):
         super(selfAttn_merge_SRNN, self).__init__()
         self.is_recurrent = True
         self.config=config
+        self.last_hh_attn = None
+        self.last_hr_attn = None
 
         self.human_num = obs_space_dict['spatial_edges'].shape[0]
 
@@ -368,18 +373,22 @@ class selfAttn_merge_SRNN(nn.Module):
         # self attention
         if self.config.SRNN.use_self_attn:
             spatial_attn_out=self.spatial_attn(spatial_edges, detected_human_num).view(seq_length, nenv, self.human_num, -1)
+            self.last_hh_attn = self.spatial_attn.last_attn_weights
         else:
             spatial_attn_out = spatial_edges
+            self.last_hh_attn = None
         output_spatial = self.spatial_linear(spatial_attn_out)
 
         # robot-human attention
         if self.config.SRNN.use_hr_attn:
             hidden_attn_weighted, _ = self.attn(robot_states, output_spatial, detected_human_num)
+            self.last_hr_attn = self.attn.last_attn_weights
         else:
             # if we don't add robot-human attention, just take average of all human embeddings
             # output_spatial: [seq_len, nenv, human_num, feature size (256)]
             # hidden_attn_weighted: [seq_len, nenv, 1, feature size (256)]
             hidden_attn_weighted = torch.mean(output_spatial, dim=-2, keepdim=True)
+            self.last_hr_attn = None
 
         # Do a forward pass through nodeRNN
         outputs, h_nodes \

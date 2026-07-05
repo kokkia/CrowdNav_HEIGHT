@@ -82,17 +82,21 @@ class selfAttn_merge_SRNN_lidar(selfAttn_merge_SRNN):
         if self.config.SRNN.use_self_attn:
             # [seq len, nenv, human num, 128]
             spatial_attn_out=self.spatial_attn(spatial_edges, detected_human_num).view(seq_length, nenv, self.human_num, -1)
+            self.last_hh_attn = self.spatial_attn.last_attn_weights
         else:
             spatial_attn_out = spatial_edges
+            self.last_hh_attn = None
         # [seq len, nenv, human num, 64] (64 is human_embedding_size)
         output_spatial = self.spatial_linear(spatial_attn_out)  # (seq len, nenv, human num, 64)
 
         # robot-human attention
         if self.config.SRNN.use_hr_attn:
             hidden_attn_weighted, _ = self.attn(robot_states, output_spatial, detected_human_num)
+            self.last_hr_attn = self.attn.last_attn_weights
         else:
             # take sum of all human embeddings (without being weighted by RH attention scores)
             hidden_attn_weighted = torch.sum(output_spatial, dim=2, keepdim=True)
+            self.last_hr_attn = None
 
 
         # Do a forward pass through nodeRNN

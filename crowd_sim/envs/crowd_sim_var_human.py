@@ -33,6 +33,7 @@ class CrowdSimVarNum(CrowdSim):
         self.static_human_in_hallway = False
         self.human_facing_robot = False
         self.human_timeout_len = 10
+        self.attention_visualization = None
 
     def configure(self, config):
         super().configure(config)
@@ -81,6 +82,30 @@ class CrowdSimVarNum(CrowdSim):
         # clip the action and observation as you need
         self.set_observation_space()
         self.set_action_space()
+
+    def set_attention_weights(self, hh_attn=None, hr_attn=None, threshold=0.15, top_k=1):
+        self.attention_visualization = {
+            'hh_attn': hh_attn,
+            'hr_attn': hr_attn,
+            'threshold': threshold,
+            'top_k': max(1, int(top_k))
+        }
+
+    def get_attention_human_positions(self):
+        max_human_num = max(1, self.max_human_num)
+        slot_positions = [(np.array([15., 15.]), False) for _ in range(max_human_num)]
+
+        for human_idx, human in enumerate(self.humans):
+            if human.id < max_human_num and self.human_visibility[human_idx]:
+                slot_positions[human.id] = (self.last_human_states[human_idx, :2].copy(), True)
+
+        def sort_key(item):
+            position, valid = item
+            if valid:
+                return np.linalg.norm(position - np.array([self.robot.px, self.robot.py]))
+            return np.inf
+
+        return sorted(slot_positions, key=sort_key)
 
     def line_intersects_rectangles(self, px, py, gx, gy, rectangles):
         # Calculate the direction of the line
@@ -1070,6 +1095,62 @@ class CrowdSimVarNum(CrowdSim):
             ray_collection = LineCollection(ray_segments, colors='cyan', linewidths=0.4, alpha=0.35)
             ax.add_collection(ray_collection)
             artists.append(ray_collection)
+
+        if self.attention_visualization is not None:
+            attention_positions = self.get_attention_human_positions()
+            threshold = self.attention_visualization['threshold']
+            top_k = self.attention_visualization['top_k']
+
+            hr_attn = self.attention_visualization['hr_attn']
+            if hr_attn is not None:
+                hr_attn = np.asarray(hr_attn).reshape(-1)
+                valid_indices = [idx for idx, (_, valid) in enumerate(attention_positions[:len(hr_attn)]) if valid]
+                selected_indices = sorted(valid_indices, key=lambda idx: hr_attn[idx], reverse=True)[:top_k]
+                hr_segments = []
+                hr_colors = []
+                hr_widths = []
+                for idx in selected_indices:
+                    weight = float(hr_attn[idx])
+                    if weight < threshold:
+                        continue
+                    hr_segments.append([np.array([robotX, robotY]), attention_positions[idx][0]])
+                    hr_colors.append((0.75, 0.1, 0.95, min(0.9, 0.25 + weight)))
+                    hr_widths.append(0.8 + 4.0 * weight)
+                if hr_segments:
+                    hr_collection = LineCollection(hr_segments, colors=hr_colors, linewidths=hr_widths)
+                    ax.add_collection(hr_collection)
+                    artists.append(hr_collection)
+
+            hh_attn = self.attention_visualization['hh_attn']
+            if hh_attn is not None:
+                hh_attn = np.asarray(hh_attn)
+                if hh_attn.ndim == 2:
+                    hh_segments = []
+                    hh_colors = []
+                    hh_widths = []
+                    max_slot_num = min(len(attention_positions), hh_attn.shape[0], hh_attn.shape[1])
+                    for src_idx in range(max_slot_num):
+                        if not attention_positions[src_idx][1]:
+                            continue
+                        valid_dst_indices = [
+                            dst_idx for dst_idx in range(max_slot_num)
+                            if dst_idx != src_idx and attention_positions[dst_idx][1]
+                        ]
+                        selected_dst_indices = sorted(
+                            valid_dst_indices,
+                            key=lambda dst_idx: hh_attn[src_idx, dst_idx],
+                            reverse=True)[:top_k]
+                        for dst_idx in selected_dst_indices:
+                            weight = float(hh_attn[src_idx, dst_idx])
+                            if weight < threshold:
+                                continue
+                            hh_segments.append([attention_positions[src_idx][0], attention_positions[dst_idx][0]])
+                            hh_colors.append((1.0, 0.45, 0.0, min(0.85, 0.2 + weight)))
+                            hh_widths.append(0.6 + 3.0 * weight)
+                    if hh_segments:
+                        hh_collection = LineCollection(hh_segments, colors=hh_colors, linewidths=hh_widths)
+                        ax.add_collection(hh_collection)
+                        artists.append(hh_collection)
 
         # add humans and change the color of them based on visibility
         human_circles = [plt.Circle(human.get_position(), human.radius, fill=False) for human in self.humans]
