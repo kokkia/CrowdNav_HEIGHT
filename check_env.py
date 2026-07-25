@@ -18,7 +18,8 @@ if __name__ == '__main__':
         setattr(inner_object, 'render', True)
 
     # Initialize and configure the crowd simulation environment
-    env = CrowdSim3DTbObs()
+    # env = CrowdSim3DTbObs()
+    env = CrowdSimVarNum()
     env.configure(config)
     env.thisSeed = 16     # Set seed for reproducibility
     env.nenv = 1          # Define single environment instance

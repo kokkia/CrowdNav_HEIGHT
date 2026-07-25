@@ -768,10 +768,21 @@ class CrowdSimVarNum(CrowdSim):
 
         # generate static obstacles
         if self.add_static_obs:
-            self.obs_num = np.random.randint(self.avg_obs_num - self.obs_range, self.avg_obs_num + self.obs_range+1)
             self.obstacles = []
-            self.generate_rectangle_obstacle(self.obs_num)
-            self.cur_obstacles = self.obstacles
+            if self.config.sim.random_obs:
+                self.obs_num = np.random.randint(
+                    self.avg_obs_num - self.obs_range,
+                    self.avg_obs_num + self.obs_range + 1
+                )
+                self.generate_rectangle_obstacle(self.obs_num)
+            else:
+                self.obs_num = len(self.config.fixed_obs.sizes)
+                self.generate_rectangle_obstacle(
+                    self.obs_num,
+                    fixed_sizes=self.config.fixed_obs.sizes,
+                    fixed_pos=self.config.fixed_obs.positions_lower_left
+                )
+            self.cur_obstacles = np.asarray(self.obstacles)
 
         # generate the robot and humans
         self.generate_robot_humans(phase)
