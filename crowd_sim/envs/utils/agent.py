@@ -160,13 +160,14 @@ class Agent(object):
             # differential drive
             epsilon = 0.0001
             if abs(action.r) < epsilon:
-                R = 0
+                # The zero-yaw-rate limit of the arc model is straight motion.
+                px = self.px + action.v * np.cos(self.theta) * delta_t
+                py = self.py + action.v * np.sin(self.theta) * delta_t
             else:
                 w = action.r/delta_t # action.r is delta theta
                 R = action.v/w
-
-            px = self.px - R * np.sin(self.theta) + R * np.sin(self.theta + action.r)
-            py = self.py + R * np.cos(self.theta) - R * np.cos(self.theta + action.r)
+                px = self.px - R * np.sin(self.theta) + R * np.sin(self.theta + action.r)
+                py = self.py + R * np.cos(self.theta) - R * np.cos(self.theta + action.r)
 
 
         return px, py
@@ -192,4 +193,3 @@ class Agent(object):
 
     def reached_destination(self):
         return norm(np.array(self.get_position()) - np.array(self.get_goal_position())) < self.radius
-

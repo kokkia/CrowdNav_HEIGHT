@@ -95,7 +95,10 @@ def evaluate(actor_critic, eval_envs, num_processes, device, config, logging, te
         while not done:
             stepCounter = stepCounter + 1
             # given observation, forward the robot policy to get action
-            if not test_args.dwa:
+            planner_policy = getattr(
+                test_args, 'policy',
+                'dwa' if getattr(test_args, 'dwa', False) else 'learned')
+            if planner_policy == 'learned':
                 with torch.no_grad():
                     _, action, _, eval_recurrent_hidden_states = actor_critic.act(
                         obs,
@@ -112,8 +115,13 @@ def evaluate(actor_critic, eval_envs, num_processes, device, config, logging, te
                         hr_attn=hr_attn,
                         threshold=getattr(test_args, 'attention_threshold', 0.15),
                         top_k=getattr(test_args, 'attention_top_k', 1))
-            else: # for DWA
+            else:  # for DWA and MPPI
                 u, predicted_trajectory, curr_state, action = actor_critic.predict(eval_envs.venv.envs[0].env)
+                if planner_policy == 'mppi':
+                    # The 2-D renderers consume these on the immediately
+                    # following render call and remove the artists afterward.
+                    baseEnv.mppi_sample_trajectories = actor_critic.last_sample_trajectories
+                    baseEnv.mppi_optimal_trajectory = predicted_trajectory
 
 
             if not done:

@@ -12,6 +12,7 @@ from training.evaluation import evaluate
 from crowd_sim import *
 from training.networks.model import Policy
 from crowd_nav.policy.dwa import DWA
+from crowd_nav.policy.mppi import MPPI
 
 
 
@@ -25,6 +26,7 @@ def main():
 	parser.add_argument('--test_case', type=int, default=-1)
 	# dwa: True, others: False
 	parser.add_argument('--dwa', default=False, action='store_true')
+	parser.add_argument('--policy', choices=['learned', 'dwa', 'mppi'], default='learned')
 	# use cpu if do not have GPU or CUDA version does not match
 	# No need to change if the computer has a GPU
 	# otherwise: set to True
@@ -39,6 +41,8 @@ def main():
 	parser.add_argument('--save_slides', default=False, action='store_true')
 
 	test_args = parser.parse_args()
+	if test_args.dwa:
+		test_args.policy = 'dwa'
 
 	from importlib import import_module
 	model_dir_temp = test_args.model_dir
@@ -147,9 +151,11 @@ def main():
 						 config.reward.gamma, eval_dir, device, allow_early_resets=True,
 						 config=config, ax=ax, test_case=test_args.test_case)
 
-	# if dwa, skip this part by adding "if"
-	if test_args.dwa:
+	# Classical planners do not require a learned checkpoint.
+	if test_args.policy == 'dwa':
 		actor_critic = DWA(config)
+	elif test_args.policy == 'mppi':
+		actor_critic = MPPI(config)
 	else:
 		actor_critic = Policy(
 			envs.observation_space.spaces,  # pass the Dict into policy to parse

@@ -1025,7 +1025,31 @@ class CrowdSimVarNum(CrowdSim):
         ax.add_artist(robot)
         artists.append(robot)
 
-        plt.legend([robot, goal], ['Robot', 'Goal'], fontsize=16)
+        legend_handles = [robot, goal]
+        legend_labels = ['Robot', 'Goal']
+        sample_paths = getattr(self, 'mppi_sample_trajectories', None)
+        if sample_paths is not None and len(sample_paths) > 0:
+            sample_collection = LineCollection(
+                [path[:, :2] for path in sample_paths],
+                colors='deepskyblue', linewidths=0.7, alpha=0.25,
+                zorder=2)
+            ax.add_collection(sample_collection)
+            artists.append(sample_collection)
+            legend_handles.append(mlines.Line2D(
+                [], [], color='deepskyblue', linewidth=1.0, alpha=0.5))
+            legend_labels.append('MPPI samples')
+
+        optimal_path = getattr(self, 'mppi_optimal_trajectory', None)
+        if optimal_path is not None and len(optimal_path) > 0:
+            optimal_line = mlines.Line2D(
+                optimal_path[:, 0], optimal_path[:, 1], color='darkorange',
+                linewidth=2.5, zorder=3)
+            ax.add_artist(optimal_line)
+            artists.append(optimal_line)
+            legend_handles.append(optimal_line)
+            legend_labels.append('MPPI optimal')
+
+        plt.legend(legend_handles, legend_labels, fontsize=12)
 
 
         # compute orientation in each step and add arrow to show the direction

@@ -105,6 +105,13 @@ We recommend NOT trusting the performance of the robot when rendering the enviro
       - Set `--dwa` to False, `--cpu` to False, `--test_model` to the name of the checkpoint to be tested
     - To test DWA,
       - Set `--dwa` to True, `--cpu` to True (DWA also needs a dummy `--model_dir`! The directory can be anything with a `configs/` folder.)
+    - To test MPPI, run with `--policy mppi --cpu`. MPPI does not load a checkpoint;
+      it uses the `mppi` section in `crowd_nav/configs/config.py` (or built-in defaults
+      when testing with an older saved config). The current MPPI integration targets
+      the simulator's discrete TurtleBot action space.
+      Add `--visualize` to draw the highest-weight sampled paths in blue and the
+      MPPI optimal path in orange. The number of samples is controlled by
+      `mppi.visualization_num_samples`.
   - To save the gif and pictures of each episode, set `--save_slides` to True (Note: Saving the visuals will significantly slow down testing)
   - ALWAYS set `--visualize` in `test.py` to `False`!
     - Due to an unsolved synchronization bug, the timesteps of the robot and humans are not synchronized when `--visualize` is `True`. We recommend NOT trusting the performance of the robot when rendering the environment.

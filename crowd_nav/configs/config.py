@@ -548,6 +548,30 @@ class Config(object):
                         [13.0, 13.0]
                     ])
 
+    # Model Predictive Path Integral (MPPI) local planner. The controller
+    # predicts humans with constant velocity and optimizes [v, w] commands.
+    mppi = BaseConfig()
+    mppi.horizon = 30
+    mppi.num_samples = 1000
+    mppi.num_iterations = 1
+    mppi.lambda_ = 1.0
+    mppi.noise_sigma_v = 0.20
+    mppi.noise_sigma_w = 0.80
+    mppi.exploration = 0.05
+    mppi.max_accel = dwa.max_accel
+    mppi.max_delta_yaw_rate = dwa.max_delta_yaw_rate
+    mppi.goal_weight = 1.0
+    mppi.terminal_goal_weight = 15.0
+    mppi.heading_weight = 0.4
+    mppi.collision_cost = 1000.0
+    mppi.discomfort_weight = 8.0
+    mppi.control_weight = 0.05
+    mppi.control_change_weight = 0.2
+    mppi.safety_margin = 0.05
+    mppi.seed = env.seed
+    # Number of highest-weight sampled paths drawn with --visualize (0 disables).
+    mppi.visualization_num_samples = 30
+
 
     # cofig for RL ppo
     ppo = BaseConfig()
