@@ -2,6 +2,7 @@ import logging
 import argparse
 import os
 import sys
+from types import SimpleNamespace
 from matplotlib import pyplot as plt
 import torch
 import torch.nn as nn
@@ -41,6 +42,13 @@ def main():
 
 	# display lidar rays or not
 	parser.add_argument('--visualize_lidar_rays', default=False, action='store_true')
+	parser.add_argument('--visualize_grid', default=False, action='store_true',
+				help='visualize every occupancy-grid channel during evaluation')
+	parser.add_argument('--grid_frame', choices=['robot', 'world'], default=None,
+				help='override the occupancy-grid coordinate frame')
+	parser.add_argument('--grid_world_bounds', type=float, nargs=4, default=None,
+				metavar=('X_MIN', 'X_MAX', 'Y_MIN', 'Y_MAX'),
+				help='override fixed world-grid bounds')
 	parser.add_argument('--visualize_attention', default=False, action='store_true')
 	parser.add_argument('--attention_threshold', type=float, default=0.15)
 	parser.add_argument('--attention_top_k', type=int, default=1)
@@ -67,6 +75,16 @@ def main():
 
 
 	config = Config()
+	if test_args.visualize_grid:
+		# Grid settings have defaults in the wrapper, so copied legacy configs work too.
+		config.env.use_grid_input_wrapper = True
+	if test_args.grid_frame is not None or test_args.grid_world_bounds is not None:
+		if not hasattr(config, 'grid'):
+			config.grid = SimpleNamespace()
+		if test_args.grid_frame is not None:
+			config.grid.frame = test_args.grid_frame
+		if test_args.grid_world_bounds is not None:
+			config.grid.world_bounds = tuple(test_args.grid_world_bounds)
 
 	if test_args.visualize and test_args.visualize_lidar_rays:
 		config.lidar.visualize_rays = True
