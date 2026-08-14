@@ -14,6 +14,7 @@ from baselines.common.vec_env.dummy_vec_env import DummyVecEnv
 from training.networks.shmem_vec_env import ShmemVecEnv
 from baselines.common.vec_env.vec_normalize import \
     VecNormalize as VecNormalize_
+from crowd_sim.envs.grid_observation_wrapper import GridObservationWrapper
 
 try:
     import dm_control2gym
@@ -63,6 +64,9 @@ def make_env(env_id, seed, rank, log_dir, allow_early_resets, config=None, envNu
 
         if str(env.__class__.__name__).find('TimeLimit') >= 0:
             env = TimeLimitMask(env)
+
+        if getattr(config.env, 'use_grid_input_wrapper', False):
+            env = GridObservationWrapper(env, config)
 
         # if log_dir is not None:
         env = bench.Monitor(

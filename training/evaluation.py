@@ -5,6 +5,66 @@ from crowd_sim.envs.utils.info import *
 from training.networks import utils
 
 
+class GridObservationVisualizer:
+    """Live view of every channel in a batched occupancy-grid observation."""
+
+    CHANNEL_NAMES = ("free", "obstacle", "human", "goal", "robot")
+    COLOR_MAPS = ("Blues", "Greys", "Reds", "Greens", "Purples")
+
+    def __init__(self, grid):
+        from matplotlib import pyplot as plt
+
+        self.plt = plt
+        self.plt.ion()
+        channel_count = self._numpy_grid(grid).shape[0]
+        columns = 3
+        rows = int(np.ceil(channel_count / columns))
+        self.figure, axes = self.plt.subplots(rows, columns, figsize=(12, 7))
+        self.axes = np.asarray(axes).reshape(-1)
+        self.images = []
+
+        initial_grid = self._numpy_grid(grid)
+        for channel in range(channel_count):
+            axis = self.axes[channel]
+            name = self.CHANNEL_NAMES[channel] if channel < len(self.CHANNEL_NAMES) else "channel_{}".format(channel)
+            color_map = self.COLOR_MAPS[channel] if channel < len(self.COLOR_MAPS) else "viridis"
+            image = axis.imshow(initial_grid[channel], vmin=0.0, vmax=1.0,
+                                cmap=color_map, interpolation="nearest")
+            axis.set_title(name)
+            axis.set_xticks([])
+            axis.set_yticks([])
+            self.images.append(image)
+        for axis in self.axes[channel_count:]:
+            axis.set_visible(False)
+        self.figure.suptitle("Occupancy grid channels")
+        self.figure.tight_layout()
+        self.update(grid)
+
+    @staticmethod
+    def _numpy_grid(grid):
+        if torch.is_tensor(grid):
+            grid = grid.detach().cpu().numpy()
+        grid = np.asarray(grid)
+        if grid.ndim == 4:
+            grid = grid[0]
+        if grid.ndim != 3:
+            raise ValueError("occupancy_grid must have shape (C,H,W) or (N,C,H,W)")
+        return grid
+
+    def update(self, grid):
+        grid = self._numpy_grid(grid)
+        for channel, image in enumerate(self.images):
+            image.set_data(grid[channel])
+            self.axes[channel].set_title("{} (cells={})".format(
+                self.CHANNEL_NAMES[channel], int(np.count_nonzero(grid[channel]))))
+        self.figure.canvas.draw_idle()
+        self.figure.canvas.flush_events()
+        self.plt.pause(0.001)
+
+    def close(self):
+        self.plt.close(self.figure)
+
+
 def evaluate(actor_critic, eval_envs, num_processes, device, config, logging, test_args):
     """Evaluate the policy model (actor_critic) in multiple testing episodes.
 
@@ -77,6 +137,11 @@ def evaluate(actor_critic, eval_envs, num_processes, device, config, logging, te
     t = 0
 
     obs = eval_envs.reset()
+    grid_visualizer = None
+    if getattr(test_args, 'visualize_grid', False):
+        if 'occupancy_grid' not in obs:
+            raise ValueError('--visualize_grid requires occupancy_grid in the observation')
+        grid_visualizer = GridObservationVisualizer(obs['occupancy_grid'])
 
     # the main testing loop
     for k in range(test_size):
@@ -131,6 +196,8 @@ def evaluate(actor_critic, eval_envs, num_processes, device, config, logging, te
 
             # step the environment to get reward and next obs
             obs, rew, done, infos = eval_envs.step(action)
+            if grid_visualizer is not None:
+                grid_visualizer.update(obs['occupancy_grid'])
 
             path = path + np.linalg.norm(obs['robot_node'][0, 0, :2].cpu().numpy() - last_pos)
 
@@ -237,6 +304,8 @@ def evaluate(actor_critic, eval_envs, num_processes, device, config, logging, te
     logging.info('Timeout cases: ' + ' '.join([str(x) for x in timeout_cases]))
 
     eval_envs.close()
+    if grid_visualizer is not None:
+        grid_visualizer.close()
 
     print(" Evaluation using {} episodes: mean reward {:.5f}\n".format(
         len(eval_episode_rewards), np.mean(eval_episode_rewards)))

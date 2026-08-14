@@ -32,6 +32,8 @@ class Config(object):
     env.test_size = 500  # number of episodes for test.py
     env.randomize_attributes = False  # randomize the preferred velocity and radius of humans or not
     env.seed = 50569  # random seed for environment
+    # Add a robot-centric occupancy grid to the Dict observation.
+    env.use_grid_input_wrapper = False
     # circle_crossing: circle crossing humans, random robot init & goal poses, random obstacles
     # csl_workspace: human flow in a set of regions, robot init & goal poses in a set of regions, fixed obstacles
     env.scenario = 'circle_crossing'
@@ -64,6 +66,15 @@ class Config(object):
         ob_space.human_state_frame = 'world'
     # the human velocity values are absolute (w.r.t. a static frame) or relative (w.r.t. the robot's velocity)
     ob_space.human_vel = 'absolute'
+
+    # occupancy_grid: [free, obstacle, human, goal, robot]
+    grid = BaseConfig()
+    grid.resolution = 0.25  # metres per cell
+    grid.extent = 5.0       # metres from the robot to each grid boundary
+    grid.frame = 'robot'    # robot or world
+    # Fixed global grid when frame == 'world': x_min, x_max, y_min, y_max
+    grid.world_bounds = (-5.0, 5.0, -5.0, 5.0)
+    grid.keep_original = True
 
     # reward function
     reward = BaseConfig()
