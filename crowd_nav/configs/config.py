@@ -35,8 +35,9 @@ class Config(object):
     # circle_crossing: circle crossing humans, random robot init & goal poses, random obstacles
     # csl_workspace: human flow in a set of regions, robot init & goal poses in a set of regions, fixed obstacles
     env.scenario = 'circle_crossing'
-    # if env.scenario == 'csl_workspace', the environment is hallway, or lounge
-    env.csl_workspace_type = 'lounge'
+    env.scenario = 'csl_workspace'
+    # if env.scenario == 'csl_workspace': 'hallway', 'lounge', or 'sidewalk'
+    env.csl_workspace_type = 'sidewalk'
     # sim or sim2real
     env.mode = 'sim'
 
@@ -105,7 +106,7 @@ class Config(object):
         # for om, om size = arena_size + 1
         if env.csl_workspace_type == 'hallway':
             sim.arena_size = 6
-        elif env.csl_workspace_type == 'lounge':
+        elif env.csl_workspace_type in ['lounge', 'sidewalk']:
             sim.arena_size = 11
     # number of dynamic humans
     sim.human_num = 7
@@ -157,7 +158,7 @@ class Config(object):
 
     assert len(human_flow.colors) >= sim.human_num + sim.human_num_range
 
-    # fix the obstacle and wall layout for the 2 sim2real environments
+    # fix the obstacle and wall layout for the sim2real environments
     if env.scenario == 'csl_workspace':
         fixed_obs = BaseConfig()
         # [width, height] of all obstacles
@@ -315,6 +316,35 @@ class Config(object):
                                             [[2, 3, 4], [4, 3, 2]],
                                             [[7, 5, 3], [2, 3, 1]]
                                             ]
+        elif env.csl_workspace_type == 'sidewalk':
+            # 20 m straight passage with 4 m of clear width and two 0.2 m walls.
+            # Obstacle sizes are [width, height], and positions are lower-left [x, y].
+            fixed_obs.sizes = np.array([
+                [0.2, 20.0],
+                [0.2, 20.0],
+            ])
+            fixed_obs.positions_lower_left = np.array([
+                [-2.2, -10.0],
+                [2.0, -10.0],
+            ])
+            fixed_obs.shapes = np.array([1, 1])
+
+            # Pedestrians travel in both directions along the passage.
+            human_flow.static_regions = np.array([
+                [-1.5, 1.5, -7.0, 7.0],
+            ])
+            human_flow.regions = {
+                1: np.array([-1.5, 1.5, -9.0, -6.0]),
+                2: np.array([-1.5, 1.5, 6.0, 9.0]),
+            }
+            human_flow.route_type = 'independent'
+            human_flow.routes = [
+                [1, 2],
+                [2, 1],
+            ]
+            human_flow.correlated_routes = [
+                [[1, 2], [2, 1]],
+            ]
         else:
             raise ValueError("Unknown csl_workspace_type")
         assert len(fixed_obs.sizes) == len(fixed_obs.positions_lower_left)
@@ -406,6 +436,12 @@ class Config(object):
         # short-distance navigation
         robot.routes = [[1, 3]
                         ]
+    elif env.csl_workspace_type == 'sidewalk':
+        robot.regions = {
+            1: np.array([-0.5, 0.5, -9.0, -8.5]),
+            2: np.array([-0.5, 0.5, 8.5, 9.0]),
+        }
+        robot.routes = [[1, 2]]
 
     # config for sim2real
     sim2real = BaseConfig()
