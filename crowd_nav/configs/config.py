@@ -33,7 +33,7 @@ class Config(object):
     env.randomize_attributes = False  # randomize the preferred velocity and radius of humans or not
     env.seed = 50569  # random seed for environment
     # Add a robot-centric occupancy grid to the Dict observation.
-    env.use_grid_input_wrapper = False
+    env.use_grid_input_wrapper = True
     # circle_crossing: circle crossing humans, random robot init & goal poses, random obstacles
     # csl_workspace: human flow in a set of regions, robot init & goal poses in a set of regions, fixed obstacles
     env.scenario = 'circle_crossing'
@@ -75,6 +75,11 @@ class Config(object):
     # Fixed global grid when frame == 'world': x_min, x_max, y_min, y_max
     grid.world_bounds = (-5.0, 5.0, -5.0, 5.0)
     grid.keep_original = True
+    # Rolling observed trajectories. Output remains zero until output_after frames.
+    grid.trajectory_enabled = False
+    grid.history_frames = 8
+    grid.history_stride = 1
+    grid.trajectory_output_after = 8
 
     # reward function
     reward = BaseConfig()

@@ -28,13 +28,19 @@ class DummyCrowdEnv(gym.Env):
         })
 
 
-def make_config(keep_original=True, frame="robot", world_bounds=(-2.0, 2.0, -2.0, 2.0)):
+def make_config(keep_original=True, frame="robot", world_bounds=(-2.0, 2.0, -2.0, 2.0),
+                trajectory_enabled=False, history_frames=3, history_stride=1,
+                trajectory_output_after=3):
     return SimpleNamespace(grid=SimpleNamespace(
         resolution=1.0,
         extent=2.0,
         frame=frame,
         world_bounds=world_bounds,
         keep_original=keep_original,
+        trajectory_enabled=trajectory_enabled,
+        history_frames=history_frames,
+        history_stride=history_stride,
+        trajectory_output_after=trajectory_output_after,
     ))
 
 
@@ -89,19 +95,66 @@ def test_world_grid_uses_absolute_positions_when_robot_rotates():
     assert grid[4, 2, 1] == 1.0
 
 
+def test_trajectory_mode_emits_history_after_configured_frames():
+    config = make_config(frame="world", trajectory_enabled=True)
+    wrapper = GridObservationWrapper(DummyCrowdEnv(), config)
+
+    results = []
+    for robot_x in (-1.0, 0.0, 1.0):
+        observation = world_frame_observation()
+        observation["robot_node"] = np.array(
+            [[robot_x, 0.0, robot_x, 1.0, np.pi / 2]], dtype=np.float32
+        )
+        results.append(wrapper.observation(observation))
+
+    assert results[0]["trajectory_valid"].sum() == 0
+    assert results[1]["trajectory_valid"].sum() == 0
+    # Human-channel visualization grows during the output warm-up period too.
+    assert np.count_nonzero(results[0]["occupancy_grid"][2]) == 1
+    assert np.count_nonzero(results[1]["occupancy_grid"][2]) == 2
+    result = results[2]
+    assert result["trajectory_valid"].tolist() == [1.0, 1.0, 1.0]
+    assert result["robot_trajectory_grid"][0, 2, 1] == 1.0
+    assert result["robot_trajectory_grid"][1, 2, 2] == 1.0
+    assert result["robot_trajectory_grid"][2, 2, 3] == 1.0
+    assert result["human_trajectory_grid"][0, 1, 1] == 1.0
+    assert result["human_trajectory_grid"][1, 1, 2] == 1.0
+    assert result["human_trajectory_grid"][2, 1, 3] == 1.0
+    # The standard human channel contains the complete observed trail.
+    assert result["occupancy_grid"][2, 1, 1] == 1.0
+    assert result["occupancy_grid"][2, 1, 2] == 1.0
+    assert result["occupancy_grid"][2, 1, 3] == 1.0
+    assert wrapper.observation_space.contains(result)
+
+
 def visualize_test_grids(save_figure=None, show=True):
     from matplotlib import pyplot as plt
 
+    robot_wrapper = GridObservationWrapper(DummyCrowdEnv(), make_config(frame="robot"))
+    robot_grid = robot_wrapper.observation(robot_frame_observation())["occupancy_grid"]
+
+    history_frames = len(GridObservationWrapper.CHANNELS)
+    history_config = make_config(
+        frame="world", world_bounds=(-3.0, 3.0, -3.0, 3.0),
+        trajectory_enabled=True, history_frames=history_frames,
+        trajectory_output_after=history_frames)
+    history_wrapper = GridObservationWrapper(DummyCrowdEnv(), history_config)
+    history_result = None
+    for robot_x in np.linspace(-2.0, 2.0, history_frames):
+        observation = world_frame_observation()
+        observation["robot_node"] = np.array(
+            [[robot_x, 0.0, robot_x, 1.0, np.pi / 2]], dtype=np.float32
+        )
+        history_result = history_wrapper.observation(observation)
+
     cases = (
-        ("robot frame", make_config(frame="robot"), robot_frame_observation()),
-        ("world frame", make_config(frame="world"), world_frame_observation()),
+        ("robot frame", robot_grid),
+        ("world frame + human trajectory", history_result["occupancy_grid"]),
     )
     color_maps = ("Blues", "Greys", "Reds", "Greens", "Purples")
     figure, axes = plt.subplots(2, len(GridObservationWrapper.CHANNELS), figsize=(15, 6))
 
-    for row, (frame_name, config, observation) in enumerate(cases):
-        wrapper = GridObservationWrapper(DummyCrowdEnv(), config)
-        grid = wrapper.observation(observation)["occupancy_grid"]
+    for row, (frame_name, grid) in enumerate(cases):
         for channel, channel_name in enumerate(GridObservationWrapper.CHANNELS):
             axis = axes[row, channel]
             axis.imshow(grid[channel], vmin=0.0, vmax=1.0,
@@ -114,7 +167,7 @@ def visualize_test_grids(save_figure=None, show=True):
             axis.tick_params(which="both", bottom=False, left=False,
                              labelbottom=False, labelleft=False)
 
-    figure.suptitle("GridObservationWrapper: all channels")
+    figure.suptitle("GridObservationWrapper: human trajectory in human channel")
     figure.tight_layout()
     if save_figure is not None:
         output_path = Path(save_figure)
@@ -139,6 +192,7 @@ if __name__ == "__main__":
         test_grid_projects_lidar_human_and_goal,
         test_grid_can_drop_raw_spatial_inputs,
         test_world_grid_uses_absolute_positions_when_robot_rotates,
+        test_trajectory_mode_emits_history_after_configured_frames,
     )
     for test in tests:
         test()

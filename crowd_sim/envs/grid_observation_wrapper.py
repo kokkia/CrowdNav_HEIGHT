@@ -1,5 +1,7 @@
 """Observation wrapper that builds a robot-centric occupancy grid."""
 
+from collections import deque
+
 import gym
 import numpy as np
 
@@ -24,11 +26,21 @@ class GridObservationWrapper(gym.ObservationWrapper):
         ob_space_config = getattr(config, "ob_space", None)
         default_frame = getattr(ob_space_config, "human_state_frame", "robot")
         self.frame = str(getattr(grid_config, "frame", default_frame)).lower()
+        self.trajectory_enabled = bool(getattr(grid_config, "trajectory_enabled", False))
+        self.history_frames = int(getattr(grid_config, "history_frames", 8))
+        self.history_stride = int(getattr(grid_config, "history_stride", 1))
+        self.trajectory_output_after = int(
+            getattr(grid_config, "trajectory_output_after", self.history_frames)
+        )
 
         if self.resolution <= 0 or self.extent <= 0:
             raise ValueError("grid.resolution and grid.extent must be positive")
         if self.frame not in ("robot", "world"):
             raise ValueError("grid.frame must be 'robot' or 'world'")
+        if self.history_frames <= 0 or self.history_stride <= 0:
+            raise ValueError("grid.history_frames and grid.history_stride must be positive")
+        if self.trajectory_output_after <= 0:
+            raise ValueError("grid.trajectory_output_after must be positive")
 
         if self.frame == "world":
             bounds = getattr(
@@ -63,7 +75,26 @@ class GridObservationWrapper(gym.ObservationWrapper):
             spaces.pop("point_clouds", None)
             spaces.pop("obstacle_vertices", None)
         spaces["occupancy_grid"] = grid_space
+        if self.trajectory_enabled:
+            trajectory_shape = (self.history_frames, self.grid_height, self.grid_width)
+            spaces["human_trajectory_grid"] = gym.spaces.Box(
+                low=0.0, high=1.0, shape=trajectory_shape, dtype=np.float32
+            )
+            spaces["robot_trajectory_grid"] = gym.spaces.Box(
+                low=0.0, high=1.0, shape=trajectory_shape, dtype=np.float32
+            )
+            spaces["trajectory_valid"] = gym.spaces.Box(
+                low=0.0, high=1.0, shape=(self.history_frames,), dtype=np.float32
+            )
         self.observation_space = gym.spaces.Dict(spaces)
+        history_capacity = (self.history_frames - 1) * self.history_stride + 1
+        self._position_history = deque(maxlen=history_capacity)
+        self._episode_frame = 0
+
+    def reset(self, **kwargs):
+        self._position_history.clear()
+        self._episode_frame = 0
+        return super().reset(**kwargs)
 
     def _point_to_cell(self, x, y):
         # Small tolerance prevents trigonometric float noise moving boundary points
@@ -80,7 +111,10 @@ class GridObservationWrapper(gym.ObservationWrapper):
     def _robot_position(self, observation):
         robot_node = np.asarray(observation["robot_node"], dtype=np.float32).reshape(-1)
         if robot_node.size < 5:
-            raise ValueError("world grid requires absolute robot_state [px, py, gx, gy, theta]")
+            raise ValueError(
+                "world grid and trajectory history require absolute robot_state "
+                "[px, py, gx, gy, theta]"
+            )
         return robot_node[:2]
 
     def _robot_theta(self, observation):
@@ -93,7 +127,7 @@ class GridObservationWrapper(gym.ObservationWrapper):
         return np.array([[np.cos(angle), -np.sin(angle)],
                          [np.sin(angle), np.cos(angle)]], dtype=np.float32)
 
-    def _humans_in_grid_frame(self, observation):
+    def _humans_in_world_frame(self, observation):
         humans = np.asarray(observation.get("spatial_edges", []), dtype=np.float32)
         if humans.size == 0:
             return np.empty((0, 2), dtype=np.float32)
@@ -101,17 +135,70 @@ class GridObservationWrapper(gym.ObservationWrapper):
         humans = humans[~np.all(np.isclose(humans, 15.0), axis=1)]
 
         source_frame = getattr(self.env.unwrapped.config.ob_space, "human_state_frame", "robot")
-        if source_frame == self.frame:
-            if self.frame == "world":
-                return humans + self._robot_position(observation)
-            return humans
-
-        rotation = self._world_to_robot_rotation(observation)
-        if source_frame == "world" and self.frame == "robot":
-            return humans @ rotation.T
-        if source_frame == "robot" and self.frame == "world":
+        if source_frame == "world":
+            return humans + self._robot_position(observation)
+        if source_frame == "robot":
+            rotation = self._world_to_robot_rotation(observation)
             return humans @ rotation + self._robot_position(observation)
         raise ValueError("ob_space.human_state_frame must be 'robot' or 'world'")
+
+    def _world_points_to_grid_frame(self, points, observation):
+        points = np.asarray(points, dtype=np.float32).reshape(-1, 2)
+        if self.frame == "world":
+            return points
+        relative_points = points - self._robot_position(observation)
+        return relative_points @ self._world_to_robot_rotation(observation).T
+
+    def _humans_in_grid_frame(self, observation):
+        return self._world_points_to_grid_frame(
+            self._humans_in_world_frame(observation), observation
+        )
+
+    def _trajectory_observation(self, observation):
+        self._episode_frame += 1
+        self._position_history.append((
+            self._robot_position(observation).copy(),
+            self._humans_in_world_frame(observation).copy(),
+        ))
+
+        shape = (self.history_frames, self.grid_height, self.grid_width)
+        human_grid = np.zeros(shape, dtype=np.float32)
+        robot_grid = np.zeros(shape, dtype=np.float32)
+        valid = np.zeros((self.history_frames,), dtype=np.float32)
+        if self._episode_frame < self.trajectory_output_after:
+            return human_grid, robot_grid, valid
+
+        sampled = self._sampled_position_history()
+        offset = self.history_frames - len(sampled)
+        for index, (robot_world, humans_world) in enumerate(sampled, start=offset):
+            robot_point = self._world_points_to_grid_frame(robot_world, observation)[0]
+            robot_row, robot_col = self._point_to_cell(robot_point[0], robot_point[1])
+            if self._inside(robot_row, robot_col):
+                robot_grid[index, robot_row, robot_col] = 1.0
+
+            human_points = self._world_points_to_grid_frame(humans_world, observation)
+            if human_points.size:
+                rows, cols = self._point_to_cell(human_points[:, 0], human_points[:, 1])
+                inside = self._inside(rows, cols)
+                human_grid[index, rows[inside], cols[inside]] = 1.0
+            valid[index] = 1.0
+        return human_grid, robot_grid, valid
+
+    def _sampled_position_history(self):
+        sampled = list(self._position_history)[::-self.history_stride]
+        return sampled[:self.history_frames][::-1]
+
+    def _human_history_union(self, observation):
+        """Project retained human positions regardless of output warm-up."""
+        history_grid = np.zeros((self.grid_height, self.grid_width), dtype=np.float32)
+        for _, humans_world in self._sampled_position_history():
+            human_points = self._world_points_to_grid_frame(humans_world, observation)
+            if not human_points.size:
+                continue
+            rows, cols = self._point_to_cell(human_points[:, 0], human_points[:, 1])
+            inside = self._inside(rows, cols)
+            history_grid[rows[inside], cols[inside]] = 1.0
+        return history_grid
 
     def _goal_in_grid_frame(self, observation):
         robot_node = np.asarray(observation["robot_node"], dtype=np.float32).reshape(-1)
@@ -203,6 +290,15 @@ class GridObservationWrapper(gym.ObservationWrapper):
             wrapped.pop("point_clouds", None)
             wrapped.pop("obstacle_vertices", None)
         wrapped["occupancy_grid"] = grid
+        if self.trajectory_enabled:
+            human_trajectory, robot_trajectory, trajectory_valid = \
+                self._trajectory_observation(observation)
+            # Present the observed human trail in the regular human channel.
+            # Keeping the temporal tensors below still allows policies to use age.
+            grid[2] = np.maximum(grid[2], self._human_history_union(observation))
+            wrapped["human_trajectory_grid"] = human_trajectory
+            wrapped["robot_trajectory_grid"] = robot_trajectory
+            wrapped["trajectory_valid"] = trajectory_valid
 
         # The base environments sometimes return a scalar or a flat list for a
         # Box declared as (1, N). Normalize those values at the wrapper boundary.

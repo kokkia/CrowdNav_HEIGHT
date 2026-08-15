@@ -6,24 +6,25 @@ from training.networks import utils
 
 
 class GridObservationVisualizer:
-    """Live view of every channel in a batched occupancy-grid observation."""
+    """Live view of every occupancy-grid channel."""
 
     CHANNEL_NAMES = ("free", "obstacle", "human", "goal", "robot")
     COLOR_MAPS = ("Blues", "Greys", "Reds", "Greens", "Purples")
 
-    def __init__(self, grid):
+    def __init__(self, observation):
         from matplotlib import pyplot as plt
 
         self.plt = plt
         self.plt.ion()
-        channel_count = self._numpy_grid(grid).shape[0]
+        grid = self._numpy_grid(observation['occupancy_grid'])
+        channel_count = grid.shape[0]
         columns = 3
         rows = int(np.ceil(channel_count / columns))
         self.figure, axes = self.plt.subplots(rows, columns, figsize=(12, 7))
         self.axes = np.asarray(axes).reshape(-1)
         self.images = []
 
-        initial_grid = self._numpy_grid(grid)
+        initial_grid = grid
         for channel in range(channel_count):
             axis = self.axes[channel]
             name = self.CHANNEL_NAMES[channel] if channel < len(self.CHANNEL_NAMES) else "channel_{}".format(channel)
@@ -38,7 +39,8 @@ class GridObservationVisualizer:
             axis.set_visible(False)
         self.figure.suptitle("Occupancy grid channels")
         self.figure.tight_layout()
-        self.update(grid)
+
+        self.update(observation)
 
     @staticmethod
     def _numpy_grid(grid):
@@ -51,14 +53,15 @@ class GridObservationVisualizer:
             raise ValueError("occupancy_grid must have shape (C,H,W) or (N,C,H,W)")
         return grid
 
-    def update(self, grid):
-        grid = self._numpy_grid(grid)
+    def update(self, observation):
+        grid = self._numpy_grid(observation['occupancy_grid'])
         for channel, image in enumerate(self.images):
             image.set_data(grid[channel])
             self.axes[channel].set_title("{} (cells={})".format(
                 self.CHANNEL_NAMES[channel], int(np.count_nonzero(grid[channel]))))
         self.figure.canvas.draw_idle()
         self.figure.canvas.flush_events()
+
         self.plt.pause(0.001)
 
     def close(self):
@@ -141,7 +144,7 @@ def evaluate(actor_critic, eval_envs, num_processes, device, config, logging, te
     if getattr(test_args, 'visualize_grid', False):
         if 'occupancy_grid' not in obs:
             raise ValueError('--visualize_grid requires occupancy_grid in the observation')
-        grid_visualizer = GridObservationVisualizer(obs['occupancy_grid'])
+        grid_visualizer = GridObservationVisualizer(obs)
 
     # the main testing loop
     for k in range(test_size):
@@ -197,7 +200,7 @@ def evaluate(actor_critic, eval_envs, num_processes, device, config, logging, te
             # step the environment to get reward and next obs
             obs, rew, done, infos = eval_envs.step(action)
             if grid_visualizer is not None:
-                grid_visualizer.update(obs['occupancy_grid'])
+                grid_visualizer.update(obs)
 
             path = path + np.linalg.norm(obs['robot_node'][0, 0, :2].cpu().numpy() - last_pos)
 
